@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>海堤午餐開單</title>
+<style>
+  :root { --ink:#1d2a2f; --sub:#5b6a70; --line:#d5dde0; --bg:#f3f6f7; --main:#0b6b74; --warn:#a63a1e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif; }
+  #app { max-width:640px; margin:0 auto; padding:16px 16px 60px; }
+  h1 { font-size:22px; margin:0; } h2 { font-size:18px; margin:0 0 10px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px; margin-top:14px; }
+  .sub { color:var(--sub); font-size:14px; } .closed { color:var(--warn); font-weight:600; }
+  label { display:block; font-size:14px; color:var(--sub); margin-bottom:10px; }
+  input,textarea { width:100%; font:inherit; padding:10px; border:1px solid #a9b6bb; border-radius:8px; background:#fff; color:var(--ink); }
+  button { font:inherit; min-height:44px; padding:8px 14px; border-radius:8px; border:1px solid var(--main); background:#fff; color:var(--main); cursor:pointer; }
+  button.main { background:var(--main); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  #msg { position:fixed; top:12px; left:16px; right:16px; max-width:608px; margin:0 auto; padding:12px; border-radius:8px; background:var(--ink); color:#fff; z-index:9; }
+  #msg.err { background:var(--warn); } [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="msg" role="status" hidden></div>
+<div id="app"><p>載入中…</p></div>
+<script>
+// Apps Script 部署網址（結尾是 /exec），要跟 index.html 相同
+const API = 'https://script.google.com/macros/s/AKfycbz1u_0_52oI2F2mceJa78gVWgvj-N1lgqMvjdQ1F9_oZzqpXjrYXNczF-Ez2CKzbK0u/exec';
+const ORDER = new URL('./', location.href).href.split(/[?#]/)[0]; // 點餐頁網址
+
+const app = document.getElementById('app');
+let S = null, busy = false, needKey = false;
+
+async function call(fn, ...args) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 60000);
+  let res;
+  try {
+    const r = await fetch(API, { method: 'POST', credentials: 'omit', signal: stop.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn, args }) });
+    res = await r.json();
+  } catch (e) {
+    throw new Error(fn === 'getState' ? '連線失敗，請重新整理' : '連線中斷，請重新整理後確認有沒有存到');
+  } finally { clearTimeout(timer); }
+  if (!res.ok) {
+    if (/開單碼/.test(res.error)) { needKey = true; document.getElementById('keybox').hidden = false; }
+    throw new Error(res.error);
+  }
+  return res.data;
+}
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el) el[k] = v; else el.setAttribute(k, v);
+  }
+  kids.flat(Infinity).forEach(c => { if (c != null && c !== false) el.append(c); });
+  return el;
+}
+let msgTimer;
+function say(text, err) {
+  const m = document.getElementById('msg');
+  m.textContent = text; m.className = err ? 'err' : ''; m.hidden = false;
+  clearTimeout(msgTimer); msgTimer = setTimeout(() => m.hidden = true, err ? 6000 : 3000);
+}
+async function run(btn, work) {
+  if (busy) return;
+  busy = true; btn.disabled = true;
+  try { await work(); } catch (e) { say(e.message || String(e), true); }
+  busy = false; btn.disabled = false;
+}
+function store(k, v) {
+  try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch (e) {}
+  return '';
+}
+const pad = n => String(n).padStart(2, '0');
+function when(ms) {
+  const d = new Date(ms);
+  return (d.getMonth() + 1) + '/' + d.getDate() + '（' + '日一二三四五六'[d.getDay()] + '）' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const tabName = d => (d.getMonth() + 1) + '/' + d.getDate();
+const isOpen = () => Date.now() < S.deadline;
+const key = () => { const k = document.getElementById('key').value.trim(); if (k) store('lunch_key', k); return k; };
+
+// 上傳前縮圖並轉成 JPG，手機照片才不會太大
+function shrink(file) {
+  return new Promise((ok, no) => {
+    const u = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u); ok(c.toDataURL('image/jpeg', .75));
+    };
+    img.onerror = () => no(new Error('無法讀取 ' + file.name + '，請改用 JPG 或 PNG'));
+    img.src = u;
+  });
+}
+async function upload(files) {
+  const ids = [];
+  for (const f of files) { say('上傳 ' + f.name + '…'); ids.push(await call('uploadPhoto', await shrink(f), key())); }
+  return ids;
+}
+function draw() {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  let day = new Date(); day.setDate(day.getDate() + ((3 - day.getDay() + 7) % 7 || 7)); // 下一個週三
+  if (S) { // 已開的單還沒過，就先帶入那一天
+    const q = S.week.split('/').map(Number), d = new Date(new Date(S.deadline).getFullYear(), q[0] - 1, q[1]);
+    if (S.deadline - d.getTime() > 180 * 86400000) d.setFullYear(d.getFullYear() + 1); // 跨年
+    if (d > today || isOpen()) day = d;
+  }
+  const saved = S && S.week === tabName(day);
+  const due = new Date(day); due.setDate(due.getDate() - 1); due.setHours(17, 0, 0, 0);
+  if (saved) due.setTime(S.deadline);
+  const date = h('input', { type: 'date', value: ymd(day) });
+  const dl = h('input', { type: 'datetime-local', value: ymd(due) + 'T' + pad(due.getHours()) + ':' + pad(due.getMinutes()) });
+  const pick = () => h('input', { type: 'file', accept: 'image/*', multiple: true });
+  const ff = pick(), df = pick(), date0 = date.value, dl0 = dl.value;
+
+  const text = S ? S.week + ' 午餐，' + when(S.deadline) + ' 截止\n' + ORDER : '';
+  const area = h('textarea', { rows: 3, readOnly: true, value: text, 'aria-label': 'LINE 通知' });
+  const share = h('div', {}, area, h('button', { style: 'margin-top:8px', onclick: async () => {
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); } catch (e) { area.focus(); area.select(); ok = document.execCommand('copy'); }
+    say(ok ? '已複製' : '請長按文字自行複製');
+  } }, '複製'));
+  const tip = h('p', { class: 'sub' }, '開單內容還沒儲存，按「儲存」後才能複製 LINE 通知');
+  // 開單內容還沒儲存時，不讓人複製舊的通知
+  const sync = () => {
+    const ok = saved && date.value === date0 && dl.value === dl0 && !ff.files.length && !df.files.length;
+    share.hidden = !ok; tip.hidden = ok;
+  };
+  [date, dl, ff, df].forEach(x => { x.addEventListener('input', sync); x.addEventListener('change', sync); });
+  sync();
+
+  app.replaceChildren(h('h1', {}, S ? S.week + ' 午餐' : '海堤午餐開單'),
+    S && h('div', { class: isOpen() ? 'sub' : 'closed' }, (isOpen() ? '截止：' : '已截止：') + when(S.deadline)) || '',
+    h('section', { id: 'keybox', hidden: !needKey }, h('label', { style: 'margin:0' }, '開單碼（輸入一次就會記住）',
+      h('input', { id: 'key', type: 'password', value: store('lunch_key'), autocomplete: 'off' }))),
+    h('section', {}, h('h2', {}, '開單或更新'),
+      h('label', {}, '用餐日期', date), h('label', {}, '截止時間', dl),
+      h('label', {}, '食物菜單照片（可多張）', ff), h('label', {}, '飲料菜單照片（可多張）', df),
+      h('p', { class: 'sub' }, '更新同一天時，沒選照片就沿用原本的'),
+      h('button', { class: 'main', onclick: e => run(e.currentTarget, async () => {
+        if (!date.value || !dl.value) throw new Error('請填日期和截止時間');
+        const p = date.value.split('-').map(Number), week = p[1] + '/' + p[2], ms = new Date(dl.value).getTime();
+        const a = await upload(ff.files), b = await upload(df.files);
+        say('儲存中…');
+        S = await call('saveWeek', week, ms, a, b, key());
+        draw(); say(week + ' 已開單');
+      }) }, '儲存')),
+    h('section', {}, h('h2', {}, '貼到 LINE 群組'), share, tip,
+      S && isOpen() && h('div', {}, h('button', { style: 'margin-top:14px', onclick: e => run(e.currentTarget, async () => {
+        S = await call('closeWeek', S.week, key()); draw(); say('已截止');
+      }) }, '立刻截止'))),
+    h('p', {}, h('a', { href: ORDER }, '打開點餐頁')));
+}
+(async () => {
+  try { S = await call('getState', ''); draw(); }
+  catch (e) {
+    app.replaceChildren(h('h1', {}, '海堤午餐開單'), h('p', { class: 'closed' }, e.message || String(e)),
+      h('button', { onclick: () => location.reload() }, '重新整理'));
+  }
+})();
+</script>
+</body>
+</html>
