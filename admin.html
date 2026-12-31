@@ -161,8 +161,7 @@ function draw() {
         S = await call('saveWeek', week, ms, a, b, key());
         fresh = true; keep(); draw(); say(week + ' 已開單');
       }) }, '儲存')),
-    h('section', {}, h('h2', {}, '貼到 LINE 群組'), share, tip, close),
-    h('p', {}, h('a', { href: ORDER }, '打開點餐頁')));
+    h('section', {}, h('h2', {}, '貼到 LINE 群組'), share, tip, close));
 }
 // 先顯示上次的內容，再換成最新的；已經動過表單就不重畫，避免清掉輸入
 const keep = () => store('lunch_state', JSON.stringify(S));
