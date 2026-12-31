@@ -6,6 +6,8 @@
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <title>海堤午餐開單</title>
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
 <style>
   :root { --ink:#1d2a2f; --sub:#5b6a70; --line:#d5dde0; --bg:#f3f6f7; --main:#0b6b74; --warn:#a63a1e; }
   * { box-sizing:border-box; }
@@ -32,7 +34,7 @@ const API = 'https://script.google.com/macros/s/AKfycbz1u_0_52oI2F2mceJa78gVWgvj
 const ORDER = new URL('./', location.href).href.split(/[?#]/)[0]; // 點餐頁網址
 
 const app = document.getElementById('app');
-let S = null, busy = false, needKey = false;
+let S = null, busy = false, needKey = false, fresh = false, touched = false, saves = 0, refresh = () => {};
 
 async function call(fn, ...args) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 60000);
@@ -129,12 +131,17 @@ function draw() {
     say(ok ? '已複製' : '請長按文字自行複製');
   } }, '複製'));
   const tip = h('p', { class: 'sub' }, '開單內容還沒儲存，按「儲存」後才能複製 LINE 通知');
+  const close = h('div', {}, h('button', { style: 'margin-top:14px', onclick: e => run(e.currentTarget, async () => {
+    saves++; S = await call('closeWeek', S.week, key()); keep(); draw(); say('已截止');
+  }) }, '立刻截止'));
   // 開單內容還沒儲存時，不讓人複製舊的通知
   const sync = () => {
-    const ok = saved && date.value === date0 && dl.value === dl0 && !ff.files.length && !df.files.length;
-    share.hidden = !ok; tip.hidden = ok;
+    const ok = fresh && saved && date.value === date0 && dl.value === dl0 && !ff.files.length && !df.files.length;
+    share.hidden = !ok; tip.hidden = ok; close.hidden = !(fresh && S && isOpen());
+    tip.textContent = fresh ? '開單內容還沒儲存，按「儲存」後才能複製 LINE 通知' : '更新中…';
   };
-  [date, dl, ff, df].forEach(x => { x.addEventListener('input', sync); x.addEventListener('change', sync); });
+  refresh = sync; touched = false;
+  [date, dl, ff, df].forEach(x => { ['input', 'change'].forEach(t => x.addEventListener(t, () => { touched = true; sync(); })); });
   sync();
 
   app.replaceChildren(h('h1', {}, S ? S.week + ' 午餐' : '海堤午餐開單'),
@@ -148,20 +155,30 @@ function draw() {
       h('button', { class: 'main', onclick: e => run(e.currentTarget, async () => {
         if (!date.value || !dl.value) throw new Error('請填日期和截止時間');
         const p = date.value.split('-').map(Number), week = p[1] + '/' + p[2], ms = new Date(dl.value).getTime();
+        saves++;
         const a = await upload(ff.files), b = await upload(df.files);
         say('儲存中…');
         S = await call('saveWeek', week, ms, a, b, key());
-        draw(); say(week + ' 已開單');
+        fresh = true; keep(); draw(); say(week + ' 已開單');
       }) }, '儲存')),
-    h('section', {}, h('h2', {}, '貼到 LINE 群組'), share, tip,
-      S && isOpen() && h('div', {}, h('button', { style: 'margin-top:14px', onclick: e => run(e.currentTarget, async () => {
-        S = await call('closeWeek', S.week, key()); draw(); say('已截止');
-      }) }, '立刻截止'))),
+    h('section', {}, h('h2', {}, '貼到 LINE 群組'), share, tip, close),
     h('p', {}, h('a', { href: ORDER }, '打開點餐頁')));
 }
+// 先顯示上次的內容，再換成最新的；已經動過表單就不重畫，避免清掉輸入
+const keep = () => store('lunch_state', JSON.stringify(S));
 (async () => {
-  try { S = await call('getState', ''); draw(); }
-  catch (e) {
+  let old = null;
+  try { old = JSON.parse(store('lunch_state')); } catch (e) {}
+  if (old) try { S = old; draw(); } catch (e) { old = S = null; }
+  try {
+    const now = await call('getState', '');
+    if (saves) return;
+    const same = old && now && old.week === now.week && old.deadline === now.deadline;
+    if (old && touched && !same) return say('資料已更新，儲存前請再確認日期和截止時間', true);
+    S = now; fresh = true; keep();
+    if (same) refresh(); else draw();
+  } catch (e) {
+    if (saves) return;
     app.replaceChildren(h('h1', {}, '海堤午餐開單'), h('p', { class: 'closed' }, e.message || String(e)),
       h('button', { onclick: () => location.reload() }, '重新整理'));
   }
